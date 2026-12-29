@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Monsoon Mile</title>
-<meta name="claude:search" content="A retro top-down vertical driving game. Race a teal hatchback up a scrolling road through five stages, dodge trucks and three-wheelers, pass nine rivals and collect fuel cans before the tank runs dry. Near misses charge a turbo. Colourful illustrated scenery, keyboard and touch controls. An arcade car racing game in the style of classic console vertical racers.">
+<meta name="claude:search" content="A retro top-down vertical driving game. Race a teal hatchback up a scrolling road through five stages, dodge trucks and three-wheelers, pass nine rivals and collect fuel cans before the tank runs dry. Near misses charge a turbo. Colourful illustrated scenery, keyboard, touch and phone tilt controls. An arcade car racing game in the style of classic console vertical racers.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bungee&family=Figtree:wght@500;700;800&display=swap">
 <style>
@@ -33,6 +33,9 @@ h1{margin:0 0 8px;font:400 clamp(32px,8vw,46px)/1.05 Bungee,Impact,sans-serif;te
 dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:0 0 20px}
 dt{font-weight:800;color:var(--sun)}dd{margin:0}
 #card button{width:100%}
+#card #tilt{display:none;margin-bottom:12px;background:#1d5a5e;color:var(--ink)}
+.touch #card #tilt{display:block}
+.tiltrow{display:none}.touch .tiltrow{display:block}
 #pad{position:fixed;inset:auto 12px 16px;display:none;justify-content:space-between;pointer-events:none}
 #pad div{display:flex;gap:10px}
 #pad button{pointer-events:auto;min-width:72px;height:72px;padding:0 10px;background:#0c3b3fd9;color:var(--ink);touch-action:none}
@@ -61,12 +64,14 @@ dt{font-weight:800;color:var(--sun)}dd{margin:0}
   <h1 id="title">Monsoon Mile</h1>
   <p id="text">Five stages, nine rivals and one small fuel tank. Weave through traffic and reach each finish line before you run dry.</p>
   <dl id="keys">
+    <dt class="tiltrow">Tilt phone</dt><dd class="tiltrow">Steer. Lean further to turn harder.</dd>
     <dt>Up or W</dt><dd>Accelerate (automatic on touch)</dd>
     <dt>Left, Right</dt><dd>Steer (or A and D)</dd>
     <dt>Down or S</dt><dd>Brake</dd>
     <dt>Space</dt><dd>Turbo, when its bar is full. Near misses fill it.</dd>
     <dt>P, M</dt><dd>Pause, sound</dd>
   </dl>
+  <button id="tilt" aria-pressed="true">Tilt steering: on</button>
   <button id="go">Start race</button>
 </div></div>
 <script>
@@ -190,7 +195,10 @@ function step(dt) {
   if (msgT > 0 && (msgT -= dt) <= 0) $('msg').textContent = '';
   if (count > 0) {
     const was = Math.ceil(count); count -= dt;
-    if (count <= 0) { say('Go!', .8); tone(880, 880, .35) }
+    if (count <= 0) {
+      const missing = tiltOn && !tiltSeen && !tiltTold && document.body.classList.contains('touch');
+      if (missing) { tiltTold = true; say('No tilt here. Use the arrows', 2.5) } else say('Go!', .8);
+      tone(880, 880, .35) }
     else if (Math.ceil(count) !== was) { say(String(Math.ceil(count)), 1.2); tone(440, 440, .15) }
     return;
   }
@@ -209,7 +217,7 @@ function step(dt) {
     else if ((gas || P.boost > 0) && P.v < max) P.v = Math.min(max, P.v + (P.boost > 0 ? 600 : 270) * dt);
     else P.v -= (off > 0 && P.v > max ? 650 : 110) * dt;
     P.v = Math.max(0, P.v);
-    const s = (key.right ? 1 : 0) - (key.left ? 1 : 0);
+    const s = (key.right ? 1 : 0) - (key.left ? 1 : 0) || (tiltOn ? lean : 0); // buttons win over tilt
     P.tilt += (s - P.tilt) * Math.min(1, dt * (P.slip > 0 ? 2.2 : 13));
     P.x += P.tilt * STEER * Math.min(1, P.v / 220) * dt;
     P.x = clamp(P.x, cx(P.d) - S.w / 2 - 34, cx(P.d) + S.w / 2 + 34);
@@ -251,7 +259,7 @@ const nth = n => n + (['th', 'st', 'nd', 'rd'][n] || 'th');
 /* ---------- Screens ---------- */
 function card(title, text, button, act, keys) {
   $('title').textContent = title; $('text').textContent = text; $('go').textContent = button;
-  $('keys').hidden = !keys; $('panel').hidden = false; $('go').onclick = () => { audio(); act() }; $('go').focus({preventScroll:true});
+  $('keys').hidden = $('tilt').hidden = !keys; $('panel').hidden = false; $('go').onclick = async () => { audio(); await askTilt(); act() }; $('go').focus({preventScroll:true});
 }
 function start() { reset(); mode = 'race'; count = 3; $('panel').hidden = true; $('go').blur(); say('3', 1.2); tone(440, 440, .15) }
 function fresh() { stage = 0; score = 0; start() }
@@ -390,6 +398,32 @@ function hud() {
   $('turbo').style.transform = `scaleX(${P.boost > 0 ? P.boost / 2.6 : P.turbo / 100})`;
   $('prog').style.transform = `scaleX(${clamp(P.d / S.len, 0, 1)})`;
 }
+
+/* ---------- Tilt steering ---------- */
+const TILT_DEAD = 3, TILT_FULL = 22; // degrees: ignored below, full lock above
+let tiltOn = true, tiltSeen = false, tiltTold = false, tiltAsked = false, lean = 0;
+try { tiltOn = localStorage.getItem('monsoon-mile-tilt') !== 'off' } catch {}
+function onTilt(e) {
+  if (e.beta == null || e.gamma == null) return;
+  tiltSeen = true;
+  // How far the right edge of the screen points down, whichever way the phone is held.
+  const rad = Math.PI / 180, b = e.beta * rad, c = e.gamma * rad, a = (screen.orientation?.angle ?? window.orientation ?? 0) * rad;
+  const deg = Math.asin(clamp(Math.cos(b) * Math.sin(c) * Math.cos(a) + Math.sin(b) * Math.sin(a), -1, 1)) / rad;
+  lean = Math.sign(deg) * clamp((Math.abs(deg) - TILT_DEAD) / (TILT_FULL - TILT_DEAD), 0, 1);
+}
+// iPhones only allow this from a tap, and show a permission prompt the first time.
+async function askTilt() {
+  if (!tiltOn || tiltAsked || !document.body.classList.contains('touch') || !window.DeviceOrientationEvent) return;
+  tiltAsked = true;
+  try { if (DeviceOrientationEvent.requestPermission && await DeviceOrientationEvent.requestPermission() !== 'granted') return } catch { return }
+  addEventListener('deviceorientation', onTilt);
+}
+function showTilt() { $('tilt').textContent = 'Tilt steering: ' + (tiltOn ? 'on' : 'off'); $('tilt').setAttribute('aria-pressed', tiltOn) }
+$('tilt').onclick = () => {
+  tiltOn = !tiltOn; showTilt(); askTilt();
+  try { localStorage.setItem('monsoon-mile-tilt', tiltOn ? 'on' : 'off') } catch {}
+};
+showTilt();
 
 /* ---------- Input and loop ---------- */
 const MAP = {ArrowUp:'up', KeyW:'up', ArrowDown:'down', KeyS:'down', ArrowLeft:'left', KeyA:'left', ArrowRight:'right', KeyD:'right', Space:'turbo', ShiftLeft:'turbo'};
